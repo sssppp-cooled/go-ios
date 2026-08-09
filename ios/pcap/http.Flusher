@@ -1,0 +1,45 @@
+// 假设这是你的 Gin 路由 Handler
+func PcapStreamHandler(c *gin.Context) {
+    // 1. 获取设备 (伪代码，根据你的实际逻辑补全)
+    device, err := ios.GetDevice(c.Param("udid"))
+    if err != nil {
+        c.String(500, "Device not found")
+        return
+    }
+
+    // 2. 获取过滤参数 (URL 上的 ?pid=1234&proc=TikTok)
+    pidStr := c.DefaultQuery("pid", "0")
+    pid, _ := strconv.ParseInt(pidStr, 10, 32)
+    procName := c.Query("proc")
+
+    // 3. 设置 HTTP 响应头，告诉浏览器/Wireshark 这是一个文件流
+    c.Header("Content-Type", "application/vnd.tcpdump.pcap")
+    c.Header("Content-Disposition", "attachment; filename=\"live.pcap\"")
+
+    // 4. 核心对接：把 Gin 的 c.Writer (它本身就是 io.Writer) 传给底层的 w
+    // 这里 w 就是 c.Writer
+    if err := pcap.StartToWriter(device, c.Writer, int32(pid), procName); err != nil {
+        // 当 Wireshark 关闭连接时，这里会捕获到 error 并退出协程，不会造成内存泄漏
+        log.Infof("PCAP stream stopped: %v", err) 
+    }
+}
+## Feature: REST API Streaming PCAP Endpoint (feat/restapi-pcap-stream)
+
+### 🎯 Motivation
+Currently, `ios pcap` is heavily coupled with local file I/O (`*os.File`) and package-level global variables (`Pid`, `ProcName`). This design is perfect for CLI usage but blocks us from exposing pcap streams via REST API (e.g., streaming to Wireshark or browsers) in concurrent HTTP server environments.
+
+### 🛠️ The "Standard Pipe Extension" Approach (Non-breaking & Pure Addition)
+To ensure 100% backward compatibility for the existing CLI, I strictly followed the **Rob Pike pipe philosophy** and **Stateless architecture**, applying a "pure addition" surgical approach:
+
+1. **`io.Writer` Pipeline (Rob Pike's Philosophy):** 
+   Added `StartToWriter(device, w io.Writer, targetPid, targetProcName)` instead of modifying `Start()`. It relies solely on the standard `io.Writer` interface, avoiding heavy third-party dependencies.
+2. **`http.Flusher` Integration (Go `net/http` Standard):** 
+   Added runtime type assertion for `http.Flusher` to force flush the HTTP buffer, solving the "fake-death" issue when streaming pcap to Wireshark in real-time.
+3. **Stateless Parameterization:** 
+   Replaced reliance on global `Pid` and `ProcName` with explicit parameters to guarantee thread-safety under high-concurrency HTTP requests.
+
+### 📂 File Changes
+- `ios/pcap/pcap.go`: Added pure streaming functions at the bottom (no modifications to existing CLI logic).
+- `restapi/api/...`: Added the new streaming endpoint.
+
+Looking forward to your review!
